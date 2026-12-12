@@ -1,0 +1,7 @@
+dual_slot16 rect
+dual_slot16_b rect
+lobe16_main rect
+lobe32_main hann
+lobe_left16 rect
+lobe_right16 hann
+near_two_tone32 rect

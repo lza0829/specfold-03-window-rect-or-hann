@@ -1,0 +1,8 @@
+n 16
+window rect
+scale ones_over_n
+mid_event none
+dual_lock a
+reject_non_pow2 1
+band rect
+side left

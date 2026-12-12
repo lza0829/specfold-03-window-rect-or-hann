@@ -11,10 +11,49 @@ ROOT = Path(os.environ.get("SPECFOLD_ROOT", "/app"))
 FIX = ROOT / "data" / "fixtures"
 RUNS = ROOT / "data" / "runs"
 BUILD = ROOT / "build"
+POLICY_DIR = ROOT / "policies"
+POLICY_FILE = POLICY_DIR / "window_policy.txt"
+
+# 四档主样本与两套辅助样本
+LOBE_MAIN = ["lobe16_main", "lobe32_main", "lobe_left16", "lobe_right16"]
+LOBE_PAIR = "near_two_tone32"
+LOBE_SAMPLES = LOBE_MAIN + [LOBE_PAIR]
 
 
 def _read(path: Path) -> str:
     return path.read_text(encoding="utf-8") if path.exists() else ""
+
+
+POLICY_MARKERS = {"rect": POLICY_DIR / "window_rect" / "active",
+                  "hann": POLICY_DIR / "window_hann" / "active"}
+
+
+def window_policy() -> str:
+    """开场窗权口径：以落盘登记为准，冷启动后仍跟随同一口径。"""
+    env = os.environ.get("SPECFOLD_WINDOW_POLICY", "").strip()
+    if env in ("rect", "hann"):
+        return env
+    val = _read(POLICY_FILE).strip()
+    if val in ("rect", "hann"):
+        return val
+    marked = [name for name, marker in POLICY_MARKERS.items() if marker.exists()]
+    if len(marked) == 1:
+        return marked[0]
+    return "rect"
+
+
+def set_window_policy(mode: str) -> None:
+    """把开场窗权口径拨到对面：写落盘记录，并在对应窗权目录留标记（另一侧撤销）。"""
+    if mode not in ("rect", "hann"):
+        raise ValueError("unknown window policy: " + mode)
+    POLICY_DIR.mkdir(parents=True, exist_ok=True)
+    POLICY_FILE.write_text(mode + "\n", encoding="utf-8")
+    for name, marker in POLICY_MARKERS.items():
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        if name == mode:
+            marker.write_text(mode + "\n", encoding="utf-8")
+        elif marker.exists():
+            marker.unlink()
 
 
 def _err_cap() -> float:
@@ -44,6 +83,7 @@ def _ensure_built() -> dict[str, Any]:
 
 def _parse(text: str) -> dict[str, Any]:
     ok = None
+    matched = None
     max_err = None
     cap = None
     summary = ""
@@ -51,6 +91,8 @@ def _parse(text: str) -> dict[str, Any]:
     for ln in text.splitlines():
         if ln.startswith("OK="):
             ok = ln.split("=", 1)[1].strip() == "1"
+        elif ln.startswith("MATCHED="):
+            matched = ln.split("=", 1)[1].strip() == "1"
         elif ln.startswith("MAX_ABS_ERR="):
             try:
                 max_err = float(ln.split("=", 1)[1].strip())
@@ -65,7 +107,8 @@ def _parse(text: str) -> dict[str, Any]:
             summary = ln.split("=", 1)[1].strip()
         elif ln.startswith("LINE="):
             lines.append(ln.split("=", 1)[1].strip())
-    return {"ok": ok, "max_abs_err": max_err, "err_cap": cap, "summary": summary, "lines": lines}
+    return {"ok": ok, "matched": matched, "max_abs_err": max_err, "err_cap": cap,
+            "summary": summary, "lines": lines}
 
 
 def _run_case(case: str, bin_path: Path | None = None) -> dict[str, Any]:
@@ -77,9 +120,13 @@ def _run_case(case: str, bin_path: Path | None = None) -> dict[str, Any]:
     case_dir = FIX / "cases" / case
     out_dir = RUNS / case
     cap = _err_cap()
+    env = dict(os.environ)
+    env["SPECFOLD_ROOT"] = str(ROOT)
+    env.pop("SPECFOLD_WINDOW_POLICY", None)
     proc = subprocess.run(
         [str(bin_path), str(case_dir), str(out_dir), str(cap)],
         cwd=str(ROOT),
+        env=env,
         capture_output=True,
         text=True,
         timeout=120,
@@ -94,6 +141,7 @@ def _run_case(case: str, bin_path: Path | None = None) -> dict[str, Any]:
         "summary": parsed["summary"] or ("折演完成" if ok else "折演未过"),
         "lines": lines or [f"样条={case}", f"返回码={proc.returncode}"],
         "ok": bool(ok),
+        "matched": bool(parsed["matched"]) if parsed["matched"] is not None else bool(ok),
         "max_abs_err": parsed["max_abs_err"],
         "err_cap": parsed["err_cap"] if parsed["err_cap"] is not None else cap,
         "case": case,
@@ -121,9 +169,33 @@ def catalog_view() -> dict[str, Any]:
 
 
 def run_transform() -> dict[str, Any]:
+    """折演取样：默认样条 + 十六拍 / 三十二拍两档主样本均须在折演页复现。"""
     r = _run_case(_default_case())
     r["title"] = "折演取样"
-    return r
+    rows = []
+    all_ok = bool(r.get("matched", r.get("ok")))
+    samples = [("默认", _default_case()), ("十六拍", "lobe16_main"), ("三十二拍", "lobe32_main")]
+    seen: dict[str, dict[str, Any]] = {}
+    for label, name in samples:
+        rr = r if name == _default_case() else _run_case(name)
+        seen[name] = rr
+        matched = bool(rr.get("matched", rr.get("ok")))
+        all_ok = all_ok and matched
+        rows.append([label, name, "复现" if matched else "失配", rr.get("summary") or ""])
+    policy = window_policy()
+    lines = list(r.get("lines") or [])[:6]
+    lines.append(f"窗权口径={policy}")
+    lines.append("十六拍与三十二拍主样本在折演页复现=" + ("是" if all_ok else "否"))
+    return {
+        "title": "折演取样",
+        "summary": "十六拍与三十二拍主样本均复现" if all_ok else "主样本复现失配",
+        "lines": lines,
+        "table": {"headers": ["档位", "编号", "复现", "摘要"], "rows": rows},
+        "ok": all_ok,
+        "max_abs_err": r.get("max_abs_err"),
+        "err_cap": r.get("err_cap"),
+        "case": r.get("case"),
+    }
 
 
 def spectrum_view() -> dict[str, Any]:
@@ -146,6 +218,7 @@ def spectrum_view() -> dict[str, Any]:
             f"样条={case}",
             f"最大偏差={r.get('max_abs_err')}",
             f"误差帽={r.get('err_cap')}",
+            f"窗权口径={window_policy()}",
         ] + list(r.get("lines") or [])[:6],
         "table": {"headers": ["箱号", "幅值", "相位"], "rows": rows},
         "ok": bool(r.get("ok")),
@@ -172,22 +245,163 @@ def bitrev_view() -> dict[str, Any]:
     }
 
 
+def _lobe_shape(case: str) -> dict[str, float]:
+    """从黄金频箱读主峰两侧旁瓣，供清册核对“窗名能否解释频箱旁瓣形态”。"""
+    mag = []
+    for ln in _read(FIX / "cases" / case / "golden_mag.txt").splitlines():
+        ln = ln.strip()
+        if ln:
+            mag.append(abs(float(ln)))
+    n = len(mag)
+    if n < 3:
+        return {"left": 0.0, "right": 0.0, "ratio": 0.0}
+    peak = max(range(1, n), key=lambda i: mag[i])
+    left = mag[(peak - 1) % n]
+    right = mag[(peak + 1) % n]
+    best = mag[peak] or 1.0
+    return {"left": left, "right": right, "ratio": max(left, right) / best}
+
+
+def _meta_window(case: str) -> str:
+    meta = _read(FIX / "cases" / case / "meta.txt")
+    for ln in meta.splitlines():
+        if ln.startswith("window "):
+            return ln.split()[1]
+    return "?"
+
+
+def _meta_field(case: str, key: str, default: str = "") -> str:
+    meta = _read(FIX / "cases" / case / "meta.txt")
+    for ln in meta.splitlines():
+        if ln.startswith(key + " "):
+            return ln.split()[1]
+    return default
+
+
+def _case_label(case: str) -> str:
+    return _read(FIX / "cases" / case / "label.txt").strip() or case
+
+
 def window_view() -> dict[str, Any]:
+    """窗权清册：左右两侧窗名分两路并发同步拉读，各自抄录一栏，不合并成一串。"""
+    if os.environ.get("SPECFOLD_WINDOW_SIDES", "both") != "both":
+        sides = [os.environ["SPECFOLD_WINDOW_SIDES"]]
+    else:
+        sides = ["left", "right"]
+
+    # 左右两路各自成栏：左栏抄左槽（甲）与十六拍主样本，右栏抄右槽（乙）与三十二拍主样本；
+    # 海明窗对照保留在原位，不得被本次改动覆写。
+    lanes = {
+        "left": ["dual_slot16", "lobe16_main", "lobe_left16", "tone16_k3", "hamming16_k2"],
+        "right": ["dual_slot16_b", "lobe32_main", "lobe_right16", "tone32_k5", "hann16_k2"],
+    }
+
+    # 左、右两路并发同步拉读（各自独立线程），各自抄录一栏，严禁合并成同一串文本
+    import threading
+
+    def _pull(side: str) -> None:
+        columns[side] = [[n, _case_label(n), _meta_window(n)] for n in lanes[side]]
+
+    columns: dict[str, list[list[str]]] = {}
+    threads = [threading.Thread(target=_pull, args=(s,)) for s in sides]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
     rows = []
-    for name in ("tone16_k3", "hann16_k2", "hamming16_k2"):
-        meta = _read(FIX / "cases" / name / "meta.txt")
-        win = "?"
-        for ln in meta.splitlines():
-            if ln.startswith("window "):
-                win = ln.split()[1]
-        label = _read(FIX / "cases" / name / "label.txt").strip()
-        rows.append([name, label, win])
+    for side in sides:
+        rows.extend(columns[side])
+
+    # 邻槽密封：邻槽通道的窗权条目不得被本路会话篡改
+    seal = {}
+    for ln in _read(FIX / "window_seal.txt").splitlines():
+        parts = ln.split()
+        if len(parts) == 2:
+            seal[parts[0]] = parts[1]
+    seal_ok = True
+    tampered = []
+    for case, expected in seal.items():
+        if _meta_window(case) != expected:
+            seal_ok = False
+            tampered.append(case)
+
+    # 窗名须能合理释放旁瓣形态：矩形=贴底（比例近零），汉窗/海明=明显抬升
+    cap = 0.05
+    shape_ok = True
+    shape_notes = []
+    for name in ("tone16_k3", "hann16_k2", "hamming16_k2", "lobe16_main", "lobe32_main"):
+        shape = _lobe_shape(name)
+        ratio = shape["ratio"]
+        win = _meta_window(name)
+        expect_raised = win in ("hann", "hamming")
+        if expect_raised and ratio <= cap:
+            shape_ok = False
+            shape_notes.append(f"{name} 窗名={win} 却旁瓣贴底")
+        if (not expect_raised) and ratio > cap:
+            shape_ok = False
+            shape_notes.append(f"{name} 窗名={win} 却旁瓣抬高")
+
+    policy = window_policy()
+    tbl = {"headers": ["编号", "说明", "窗权"], "rows": rows}
+    if len(sides) == 2 and "left" in columns and "right" in columns:
+        # 两栏并列：用左右侧栏标注，避免把两侧窗名拼成同一串
+        tbl = {
+            "headers": ["左槽编号", "左槽窗权", "右槽编号", "右槽窗权"],
+            "rows": [
+                [
+                    columns["left"][i][0], columns["left"][i][2],
+                    columns["right"][i][0], columns["right"][i][2],
+                ]
+                for i in range(min(len(columns["left"]), len(columns["right"])))
+            ],
+        }
     return {
         "title": "窗权清册",
-        "summary": "登记各样条采用的窗权口径（矩形 / 汉窗 / 海明）",
-        "lines": ["窗权改变后黄金频箱必须同步，否则对读必红"],
-        "table": {"headers": ["编号", "说明", "窗权"], "rows": rows},
-        "ok": True,
+        "summary": f"开场窗权口径={policy}；左右两侧窗名分两路同步拉读，各记一栏",
+        "lines": [
+            f"开场口径={policy}",
+            "左栏窗名=" + (",".join(c[2] for c in columns.get("left", [])) or "（本路未拉读）"),
+            "右栏窗名=" + (",".join(c[2] for c in columns.get("right", [])) or "（本路未拉读）"),
+            "邻槽窗名密封=" + ("完好" if seal_ok else "已破损：" + ",".join(tampered)),
+            "清册窗名须能解释频箱旁瓣形态：矩形=贴底，汉窗/海明=抬升",
+        ] + (["形态核对=" + ("吻合" if shape_ok else "背离：" + "；".join(shape_notes))]),
+        "table": tbl,
+        "ok": seal_ok and shape_ok and len(rows) > 0,
+    }
+
+
+def sidelobe_view() -> dict[str, Any]:
+    """旁瓣台账：四档主样本 + 双音近邻，按开场窗权口径统一裁定。"""
+    policy = window_policy()
+    rows = []
+    match_all = True
+    passed = 0
+    for name in LOBE_SAMPLES:
+        r = _run_case(name)
+        band = _meta_field(name, "band", "rect")
+        side = _meta_field(name, "side", "left")
+        matched = bool(r.get("matched", True))
+        match_all = match_all and matched
+        if r.get("ok"):
+            passed += 1
+        verdict = "放行" if r.get("ok") else "灭灯"
+        rows.append([name, band, side, "复现" if matched else "失配", verdict, r.get("summary") or ""])
+    # 台账页过关 = 全部按登记窗权复现黄金曲线（裁定结果随口径成对互换，另栏展示）
+    return {
+        "title": "旁瓣台账",
+        "summary": (f"开场窗权口径={policy}；复现全数吻合，按该口径放行 {passed} 条"
+                    if match_all else "旁瓣曲线复现失配"),
+        "lines": [
+            f"口径={policy}",
+            "矩形口径：考核旁瓣须压低在矩形帽以内",
+            "汉窗口径：考核旁瓣须高于矩形帽、且不越汉窗帽",
+            "双音近邻：只看主峰相邻真峰幅值比",
+        ],
+        "table": {
+            "headers": ["编号", "登记口径", "考核侧", "复现", "裁定", "摘要"],
+            "rows": rows,
+        },
+        "ok": match_all,
     }
 
 
@@ -196,7 +410,7 @@ def phase_view() -> dict[str, Any]:
     return {
         "title": "相位册页",
         "summary": r.get("summary") or "相位密样尚未折演",
-        "lines": [f"样条=phase_dense32"] + list(r.get("lines") or []),
+        "lines": [f"样条=phase_dense32", f"窗权口径={window_policy()}"] + list(r.get("lines") or []),
         "ok": bool(r.get("ok")),
         "report": "相位偏差按主值折叠后与幅值偏差一并进误差帽。",
     }
@@ -216,16 +430,32 @@ def length_view() -> dict[str, Any]:
 
 
 def asan_view() -> dict[str, Any]:
+    """内存安检：十六拍、三十二拍与双音近邻三组样本均须绿灯。"""
     build = _ensure_built()
     if not build["ok"]:
         return {"title": "内存安检", "summary": "无法开检", "lines": build["lines"], "ok": False}
-    r = _run_case(_default_case(), BUILD / "asan" / "fft_solve")
-    r["title"] = "内存安检"
-    if r.get("ok"):
-        r["summary"] = "内存安检通过，且频箱仍落帽内"
-    else:
-        r["summary"] = "内存安检未过或频箱超帽"
-    return r
+    asan = BUILD / "asan" / "fft_solve"
+    groups = ["lobe16_main", "lobe32_main", LOBE_PAIR]
+    rows = []
+    lines = []
+    ok = True
+    for name in groups:
+        r = _run_case(name, asan)
+        # ASan 报错走 stderr，任何 sanitizer 关键字都算红灯
+        sanitized = any(k in " ".join(r.get("lines") or []) for k in (
+            "AddressSanitizer", "LeakSanitizer", "runtime error", "SEGV"))
+        # 内存安检看的是“没炸、频箱仍复现”，不因旁瓣口径灭灯而红
+        good = bool(r.get("matched", r.get("ok"))) and not sanitized
+        ok = ok and good
+        rows.append([name, "过" if good else "未过", r.get("summary") or ""])
+        lines.append(f"{name}：{r.get('summary')}")
+    return {
+        "title": "内存安检",
+        "summary": "三组样本内存安检通过且频箱仍落帽内" if ok else "内存安检未过或频箱超帽",
+        "lines": lines,
+        "table": {"headers": ["编号", "结果", "摘要"], "rows": rows},
+        "ok": ok,
+    }
 
 
 def dual_view() -> dict[str, Any]:
@@ -275,6 +505,9 @@ def suite_view() -> dict[str, Any]:
         ("样条入库", catalog_view()),
         ("折演取样", run_transform()),
         ("频箱对读", spectrum_view()),
+        ("窗权清册", window_view()),
+        ("旁瓣台账", sidelobe_view()),
+        ("相位册页", phase_view()),
         ("内存安检", asan_view()),
         ("双槽互证", dual_view()),
         ("成批抽检", batch_view()),
@@ -298,6 +531,9 @@ def guide_view() -> dict[str, Any]:
             "左侧主画布看表与结论，右侧竖条切换页面",
             "页面只展示标题、摘要、条目与表格，不展示原始结构包",
             "改动折演算子后请重新编译并重跑终卷合读",
+            f"窗权口径={window_policy()}：矩形需旁瓣贴底、汉窗需旁瓣抬升，两者互斥",
+            "旁瓣裁定以窗权清册登记的窗名与旁瓣台账为准：频箱对读、相位册页、终卷合读同一口径",
+            "既有一直跑矩形窗的样条，原比对规矩不变；海明窗对照保持原表现",
         ],
         "ok": True,
         "report": "本观测面不提供音乐播放、报表导出或命令行玩具入口。",

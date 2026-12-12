@@ -22,3 +22,8 @@ batch_b
 batch_c
 pad_reject_meta
 phase_dense32
+lobe16_main
+lobe32_main
+lobe_left16
+lobe_right16
+near_two_tone32

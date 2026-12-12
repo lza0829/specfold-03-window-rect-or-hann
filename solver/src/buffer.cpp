@@ -44,6 +44,8 @@ CaseMeta load_meta(const std::string& path) {
       in >> v;
       m.reject_non_pow2 = v != 0;
     }
+    else if (key == "band") in >> m.band;
+    else if (key == "side") in >> m.side;
   }
   return m;
 }

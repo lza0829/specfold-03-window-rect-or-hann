@@ -4,7 +4,21 @@
 
 namespace specfold {
 
+bool window_supported(const std::string& mode) {
+  return mode == "rect" || mode == "none" || mode == "hann" || mode == "hamming";
+}
+
+std::string window_shape_class(const std::string& mode) {
+  if (mode == "hann" || mode == "hamming") return "raised";
+  if (mode == "rect" || mode == "none") return "flat";
+  return "unknown";
+}
+
 void apply_window(Signal& x, const std::string& mode) {
+  if (!window_supported(mode)) {
+    // 窗权旁路钩：未知窗名不予直通，避免清册与旁瓣表现脱节
+    throw std::runtime_error("unknown window: " + mode);
+  }
   const int n = static_cast<int>(x.size());
   if (mode == "rect" || mode == "none") return;
   if (mode == "hann") {
@@ -23,7 +37,6 @@ void apply_window(Signal& x, const std::string& mode) {
     }
     return;
   }
-  throw std::runtime_error("unknown window: " + mode);
 }
 
 }  // namespace specfold

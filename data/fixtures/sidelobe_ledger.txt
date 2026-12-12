@@ -1,0 +1,4 @@
+rect_cap 0.05
+hann_cap 0.6
+pair_ratio 0.45
+match_tol 0.000001

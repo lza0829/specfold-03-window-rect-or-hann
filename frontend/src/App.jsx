@@ -18,6 +18,7 @@ const NAV = [
   ["/bins", "频箱对读"],
   ["/order", "位序翻检"],
   ["/weights", "窗权清册"],
+  ["/lobes", "旁瓣台账"],
   ["/phase", "相位册页"],
   ["/length", "长度拒收"],
   ["/memory", "内存安检"],
@@ -131,6 +132,10 @@ function WeightsPage() {
   const { data, err, busy, load } = usePage("/api/window");
   return <Panel title="窗权清册" data={data} err={err} busy={busy} onReload={load} />;
 }
+function LobesPage() {
+  const { data, err, busy, load } = usePage("/api/sidelobe");
+  return <Panel title="旁瓣台账" data={data} err={err} busy={busy} onReload={load} />;
+}
 function PhasePage() {
   const { data, err, busy, load } = usePage("/api/phase");
   return <Panel title="相位册页" data={data} err={err} busy={busy} onReload={load} />;
@@ -184,6 +189,7 @@ export default function App() {
           <Route path="/bins" element={<BinsPage />} />
           <Route path="/order" element={<OrderPage />} />
           <Route path="/weights" element={<WeightsPage />} />
+          <Route path="/lobes" element={<LobesPage />} />
           <Route path="/phase" element={<PhasePage />} />
           <Route path="/length" element={<LengthPage />} />
           <Route path="/memory" element={<MemoryPage />} />

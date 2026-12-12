@@ -9,6 +9,8 @@ services:
       - "13600:13600"
     volumes:
       - ./data/runs:/app/data/runs
+      # 窗权口径落盘：冷启动后仍跟随同一口径
+      - ./policies:/app/policies
 
   web:
     build:

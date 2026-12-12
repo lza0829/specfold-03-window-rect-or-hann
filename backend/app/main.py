@@ -71,6 +71,20 @@ def api_window():
     return ui_only(suite.window_view())
 
 
+@app.get("/api/sidelobe")
+def api_sidelobe():
+    return ui_only(suite.sidelobe_view())
+
+
+@app.post("/api/window/policy")
+def api_window_policy(body: dict | None = None):
+    """把开场窗权口径拨到对面，并返回拨动后的窗权清册。"""
+    mode = (body or {}).get("mode", "")
+    if mode:
+        suite.set_window_policy(mode)
+    return ui_only(suite.window_view())
+
+
 @app.get("/api/phase")
 def api_phase():
     return ui_only(suite.phase_view())

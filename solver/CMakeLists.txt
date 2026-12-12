@@ -15,6 +15,7 @@ add_executable(fft_solve
   src/normalize.cpp
   src/spectrum.cpp
   src/err_metric.cpp
+  src/sidelobe.cpp
   src/mid_event.cpp
   src/dual_book.cpp
   src/batch_gate.cpp
